@@ -1,0 +1,79 @@
+#!/usr/bin/env sh
+
+do_src=0
+url=""
+
+for arg in "$@"; do
+  case "$arg" in
+  --src) do_src=1 ;;
+  *) url="$arg" ;;
+  esac
+done
+
+if [ -z "$url" ]; then
+  printf "Usage: %s [--src] <arxiv-url>\n" "$0"
+  printf "Example:\n"
+  printf "  %s https://arxiv.org/abs/2011.13456\n" "$0"
+  printf "  %s --src https://arxiv.org/abs/2011.13456\n" "$0"
+  exit 1
+fi
+
+# extract the arXivID from the URL
+arXivID=$(printf "%s" "$url" | sed 's|.*arxiv\.org/abs/||; s|.*arxiv\.org/pdf/||; s|\.pdf$||; s|v[0-9]*$||')
+
+# validate the arXivID format (YYMM.NNNNN)
+if ! printf "%s" "$arXivID" | grep -qE '^[0-9]{4}\.[0-9]{4,5}$'; then
+  printf "Error: Extracted ID '%s' does not match the expected arXiv format (YYMM.NNNNN).\n" "$arXivID"
+  exit 1
+fi
+printf "ID: %s\n" "$arXivID"
+
+# fetch the title from the arXiv abstract page
+title=$(curl -sL "https://arxiv.org/abs/$arXivID" | grep -i '<title>' | head -n 1 | sed 's/<[^>]*>//g' | sed 's/^[[:space:]]*\[[^]]*\][[:space:]]*//')
+printf "Title: %s\n" "$title"
+title=$(printf "%s" "$title" | tr -cd 'a-zA-Z0-9- ' | tr ' ' '_' | tr -s '_' | sed 's/^_//; s/_$//')
+
+save_dir="arxiv/${arXivID}_${title}"
+mkdir -p "$save_dir"
+
+# download pdf
+printf "Downloading PDF...\n"
+
+pdf_filename=$(curl -fsSLI "https://arxiv.org/pdf/${arXivID}" |
+  grep -i content-disposition |
+  sed 's/.*filename="\([^"]*\)".*/\1/' |
+  tr -d '\r')
+
+[ -z "$pdf_filename" ] && pdf_filename="${arXivID}.pdf"
+curl -fsSL "https://arxiv.org/pdf/${arXivID}" -o "${save_dir}/${pdf_filename}"
+printf "  Saved PDF to %s/%s\n" "$save_dir" "$pdf_filename"
+
+# download src
+if [ "$do_src" -eq 1 ]; then
+  printf "Downloading source...\n"
+
+  src_filename=$(curl -fsSLI "https://arxiv.org/src/${arXivID}" |
+    grep -i content-disposition |
+    sed 's/.*filename="\([^"]*\)".*/\1/' |
+    tr -d '\r')
+
+  if [ -z "$src_filename" ]; then
+    printf "  WARNING: Source not available.\n"
+  else
+    src_file="$save_dir/$src_filename"
+    curl -fsSL "https://arxiv.org/src/${arXivID}" -o "$src_file"
+    printf "  Saved source archive to %s\n" "$src_file"
+
+    src_dir="$save_dir/src"
+    case "$src_file" in
+    *.tar.gz)
+      mkdir -p "$src_dir" && tar -xf "$src_file" -C "$src_dir"
+      printf "  Extracted source files to %s\n" "$src_dir"
+      ;;
+    *.zip)
+      unzip -q "$src_file" -d "$src_dir"
+      printf "  Extracted source files to %s\n" "$src_dir"
+      ;;
+    esac
+  fi
+fi
